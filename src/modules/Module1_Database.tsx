@@ -98,6 +98,7 @@ export const Module1_Database: React.FC<Module1DatabaseProps> = ({
   // Check if an asset has an actual real photo attached (in asset, survey, registry, or flag)
   const checkAssetHasImage = (asset: Asset): boolean => {
     if (asset.imageUrl && !isDefaultPlaceholder(asset.imageUrl)) return true;
+    if ((asset as any).imageDeleted === true || asset.hasImage === false) return false;
     if (latestSurveyImageMap.has(asset.id)) return true;
     if (asset.hasImage) return true;
     if (KNOWN_PHOTO_ASSET_IDS.has(asset.id)) return true;
@@ -124,6 +125,14 @@ export const Module1_Database: React.FC<Module1DatabaseProps> = ({
       if (asset.imageUrl && !isDefaultPlaceholder(asset.imageUrl)) {
         setLoadedImage(asset.imageUrl);
         setImageSource('asset');
+        setIsLoadingImage(false);
+        return;
+      }
+
+      // 2.2 Respect explicit deleted-photo marker before falling back to bundled registry
+      if ((asset as any).imageDeleted === true || asset.hasImage === false) {
+        setLoadedImage(null);
+        setImageSource(null);
         setIsLoadingImage(false);
         return;
       }
@@ -162,7 +171,7 @@ export const Module1_Database: React.FC<Module1DatabaseProps> = ({
     setIsUploadingModalImage(true);
     try {
       const uploadedUrl = await uploadImage(file, 'assets');
-      await updateAsset(viewingImageAsset.id, { imageUrl: uploadedUrl });
+      await updateAsset(viewingImageAsset.id, { imageUrl: uploadedUrl, hasImage: true, imageDeleted: false } as any);
       
       await addAuditTrail({
         assetId: viewingImageAsset.id,
@@ -196,7 +205,7 @@ export const Module1_Database: React.FC<Module1DatabaseProps> = ({
 
     setIsDeletingModalImage(true);
     try {
-      await updateAsset(viewingImageAsset.id, { imageUrl: '' });
+      await updateAsset(viewingImageAsset.id, { imageUrl: '', hasImage: false, imageDeleted: true } as any);
       await addAuditTrail({
         assetId: viewingImageAsset.id,
         assetName: viewingImageAsset.name,
@@ -275,19 +284,40 @@ export const Module1_Database: React.FC<Module1DatabaseProps> = ({
       : assets.filter(a => a.department === userDept);
   }, [assets, isOrgWide, deptFilter, userDept]);
 
-  // Analytics Metrics Calculation
+  // Analytics Metrics Calculation (single-pass loop)
   const analyticsStats = useMemo(() => {
     const total = scopedAssetsPool.length;
-    const ready = scopedAssetsPool.filter(a => a.status === 'ใช้งานได้').length;
-    const broken = scopedAssetsPool.filter(a => a.status === 'ชำรุด').length;
-    const dispose = scopedAssetsPool.filter(a => a.status === 'รอจำหน่าย').length;
-    const relabel = scopedAssetsPool.filter(a => a.status === 'ขอป้ายรหัสใหม่').length;
-    const transfer = scopedAssetsPool.filter(a => a.status === 'รอโอน').length;
-    const other = scopedAssetsPool.filter(a => a.status === 'อื่นๆ').length;
-    const surveyed = scopedAssetsPool.filter(a => surveyedAssetIds.has(a.id) || Boolean(a.note && a.note.includes('สำรวจ'))).length;
-    const inRepair = scopedAssetsPool.filter(a => activeRepairAssetIds.has(a.id) || a.status === 'ชำรุด').length;
+    let ready = 0;
+    let broken = 0;
+    let dispose = 0;
+    let relabel = 0;
+    let transfer = 0;
+    let other = 0;
+    let surveyed = 0;
+    let inRepair = 0;
+    let hasPhoto = 0;
+
+    for (const a of scopedAssetsPool) {
+      switch (a.status) {
+        case 'ใช้งานได้': ready++; break;
+        case 'ชำรุด': broken++; break;
+        case 'รอจำหน่าย': dispose++; break;
+        case 'ขอป้ายรหัสใหม่': relabel++; break;
+        case 'รอโอน': transfer++; break;
+        case 'อื่นๆ': other++; break;
+      }
+      if (surveyedAssetIds.has(a.id) || Boolean(a.note && a.note.includes('สำรวจ'))) {
+        surveyed++;
+      }
+      if (activeRepairAssetIds.has(a.id) || a.status === 'ชำรุด') {
+        inRepair++;
+      }
+      if (checkAssetHasImage(a)) {
+        hasPhoto++;
+      }
+    }
+
     const surveyPct = total > 0 ? Math.round((surveyed / total) * 100) : 0;
-    const hasPhoto = scopedAssetsPool.filter(a => checkAssetHasImage(a)).length;
     const noPhoto = total - hasPhoto;
 
     return { total, ready, broken, dispose, relabel, transfer, other, surveyed, inRepair, surveyPct, hasPhoto, noPhoto };

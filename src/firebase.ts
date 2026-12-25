@@ -1,4 +1,4 @@
-import { initializeApp, getApp, getApps, FirebaseApp } from 'firebase/app';
+import { initializeApp, deleteApp, getApps, FirebaseApp } from 'firebase/app';
 import { getFirestore, Firestore } from 'firebase/firestore';
 import { getStorage, FirebaseStorage } from 'firebase/storage';
 import { getAuth, Auth } from 'firebase/auth';
@@ -59,13 +59,22 @@ export const clearFirebaseConfig = () => {
 // Initialize Firebase dynamically
 export const initializeFirebase = (config: FirebaseConfig): boolean => {
   try {
-    if (getApps().length > 0) {
-      // If already initialized, we might need to recreate it if config changed
-      // But typically we'll reload the app. For now, let's reuse or reinit
-      app = getApp();
+    const existingApp = getApps().find(a => a.name === 'AssetWatchApp');
+    if (existingApp) {
+      const sameConfig =
+        existingApp.options.apiKey === config.apiKey &&
+        existingApp.options.projectId === config.projectId &&
+        existingApp.options.appId === config.appId;
+      if (sameConfig) {
+        app = existingApp;
+      } else {
+        deleteApp(existingApp).catch(err => console.warn('Failed to delete previous Firebase app:', err));
+        app = initializeApp(config, `AssetWatchApp_${Date.now()}`);
+      }
+    } else {
+      app = initializeApp(config, 'AssetWatchApp');
     }
-    
-    app = initializeApp(config, 'AssetWatchApp');
+
     db = getFirestore(app);
     storage = getStorage(app);
     auth = getAuth(app);

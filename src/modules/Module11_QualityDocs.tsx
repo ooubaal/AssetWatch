@@ -369,13 +369,16 @@ export const Module11_QualityDocs: React.FC<Module11Props> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'master' | 'daily_log' | 'period_log'>('master');
   const [procedures, setProcedures] = useState<QualityProcedure[]>(() => {
-    const saved = localStorage.getItem('assetwatch_quality_procedures');
-    return saved ? JSON.parse(saved) : INITIAL_QUALITY_PROCEDURES;
+    try {
+      const saved = localStorage.getItem('assetwatch_quality_procedures');
+      return saved ? JSON.parse(saved) : INITIAL_QUALITY_PROCEDURES;
+    } catch {
+      return INITIAL_QUALITY_PROCEDURES;
+    }
   });
 
   const [matrixData, setMatrixData] = useState<Record<string, QualityLogMatrixCell>>(() => {
-    const saved = localStorage.getItem('assetwatch_quality_matrix');
-    return saved ? JSON.parse(saved) : {
+    const defaultMatrix: Record<string, QualityLogMatrixCell> = {
       "qproc-6_7-7": { procedureId: "qproc-6", periodKey: "7-7", isPlanned: true, isCompleted: true, disinfectantType: "1" },
       "qproc-6_7-8": { procedureId: "qproc-6", periodKey: "7-8", isPlanned: true, isCompleted: true, disinfectantType: "1" },
       "qproc-6_7-9": { procedureId: "qproc-6", periodKey: "7-9", isPlanned: true, isCompleted: true, disinfectantType: "1" },
@@ -384,6 +387,12 @@ export const Module11_QualityDocs: React.FC<Module11Props> = ({
       "qproc-3_7-w1": { procedureId: "qproc-3", periodKey: "7-w1", isPlanned: true, isCompleted: true, completedDate: "03/07/2569" },
       "qproc-4_7-w2": { procedureId: "qproc-4", periodKey: "7-w2", isPlanned: true, isCompleted: true, completedDate: "12/07/2569" }
     };
+    try {
+      const saved = localStorage.getItem('assetwatch_quality_matrix');
+      return saved ? JSON.parse(saved) : defaultMatrix;
+    } catch {
+      return defaultMatrix;
+    }
   });
 
   // Filter States

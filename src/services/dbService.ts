@@ -15,7 +15,6 @@ import {
 } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { Asset, AuditTrail, SurveyRecord, RepairCase, SurveyRound, DepartmentLocationConfig, UserAccount, PMContract, PMSchedule, PMNotification, SparePart, INITIAL_ASSETS, INITIAL_AUDITS, INITIAL_REPAIRS, INITIAL_DEPARTMENTS, INITIAL_USERS, INITIAL_CONTRACTS, INITIAL_SCHEDULES, INITIAL_NOTIFICATIONS, INITIAL_SPARE_PARTS } from '../utils/mockData';
-import { RESTORED_FURNITURE_SURVEYS } from '../utils/restoredSurveysData';
 import {
   fetchAssetsManifestDoc,
   saveAssetsManifestDoc,
@@ -748,18 +747,23 @@ export const uploadImage = async (file: File, path: string = 'assets'): Promise<
       const storageRef = ref(storage, `${path}/${Date.now()}_${processedFile.name}`);
       
       // Setup an 8-second timeout promise to prevent hanging on slow/blocked connections
-      const timeoutPromise = new Promise<never>((_, reject) => 
-        setTimeout(() => reject(new Error('Firebase Storage upload timed out after 8s')), 8000)
-      );
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => reject(new Error('Firebase Storage upload timed out after 8s')), 8000);
+      });
 
       // Race uploadBytes against the timeout
-      const snapshot = await Promise.race([
-        uploadBytes(storageRef, processedFile),
-        timeoutPromise
-      ]) as any;
+      try {
+        const snapshot = await Promise.race([
+          uploadBytes(storageRef, processedFile),
+          timeoutPromise
+        ]) as any;
 
-      const url = await getDownloadURL(snapshot.ref);
-      return url;
+        const url = await getDownloadURL(snapshot.ref);
+        return url;
+      } finally {
+        if (timeoutId !== undefined) clearTimeout(timeoutId);
+      }
     } catch (e) {
       console.error('Firebase Storage upload failed or timed out, falling back to base64:', e);
     }
@@ -957,16 +961,19 @@ export const syncAssetsWithSurveyPhotos = async (
     let nextImageUrl = asset.imageUrl;
     let nextStatus = asset.status;
 
-    // A. Sync photo if survey has photo and asset currently has placeholder or empty
-    if (latestSurvey.imageUrl && latestSurvey.imageUrl.trim() && !isDefaultPlaceholder(latestSurvey.imageUrl)) {
-      if (isDefaultPlaceholder(asset.imageUrl) || !asset.imageUrl) {
-        nextImageUrl = latestSurvey.imageUrl;
-        changed = true;
-      }
-    } else if (KNOWN_PHOTO_ASSET_IDS.has(asset.id)) {
-      if (isDefaultPlaceholder(asset.imageUrl) || !asset.imageUrl) {
-        nextImageUrl = `./photos/${asset.id}.jpg`;
-        changed = true;
+    // A. Sync photo if not explicitly deleted and asset currently has placeholder or empty
+    const isImageDeleted = asset.imageDeleted === true || asset.hasImage === false;
+    if (!isImageDeleted) {
+      if (latestSurvey.imageUrl && latestSurvey.imageUrl.trim() && !isDefaultPlaceholder(latestSurvey.imageUrl)) {
+        if (isDefaultPlaceholder(asset.imageUrl) || !asset.imageUrl) {
+          nextImageUrl = latestSurvey.imageUrl;
+          changed = true;
+        }
+      } else if (KNOWN_PHOTO_ASSET_IDS.has(asset.id)) {
+        if (isDefaultPlaceholder(asset.imageUrl) || !asset.imageUrl) {
+          nextImageUrl = `./photos/${asset.id}.jpg`;
+          changed = true;
+        }
       }
     }
 
@@ -1051,6 +1058,12 @@ export const fetchAssetImageOnDemand = async (
 
   // 1. Check LocalStorage first (0 Reads)
   try {
+    const localAssets: Asset[] = JSON.parse(localStorage.getItem('assetwatch_assets') || '[]');
+    const localAsset = localAssets.find(a => a.id === assetId);
+    if (localAsset && (localAsset.imageDeleted === true || localAsset.hasImage === false)) {
+      return { imageUrl: null, source: null };
+    }
+
     const localSurveys: SurveyRecord[] = JSON.parse(localStorage.getItem('assetwatch_surveys') || '[]');
     const matchingSurveys = localSurveys
       .filter(s => s.assetId === assetId && s.imageUrl && s.imageUrl.trim() && !isDefaultPlaceholder(s.imageUrl))
@@ -1059,8 +1072,6 @@ export const fetchAssetImageOnDemand = async (
       return { imageUrl: matchingSurveys[0].imageUrl, source: 'survey' };
     }
 
-    const localAssets: Asset[] = JSON.parse(localStorage.getItem('assetwatch_assets') || '[]');
-    const localAsset = localAssets.find(a => a.id === assetId);
     if (localAsset && localAsset.imageUrl && !isDefaultPlaceholder(localAsset.imageUrl)) {
       return { imageUrl: localAsset.imageUrl, source: 'asset' };
     }
@@ -1170,7 +1181,7 @@ export const addAssetsBulk = async (newAssets: Asset[]): Promise<void> => {
   const { isFirebase, db } = getServices();
   if (isFirebase && db) {
     try {
-      await Promise.all(newAssets.map(async (asset) => {
+      await Promise.all(uniqueNewAssets.map(async (asset) => {
         const docRef = doc(db, 'assets', asset.id);
         await setDoc(docRef, sanitizeForFirestore(asset as any));
       }));
@@ -1207,12 +1218,12 @@ export const updateAsset = async (id: string, updates: Partial<Asset>): Promise<
   if (updates.name) {
     const newName = updates.name;
     try {
-      const schedules = JSON.parse(localStorage.getItem('assetwatch_pm_schedules') || '[]');
+      const schedules = JSON.parse(localStorage.getItem('assetwatch_schedules') || '[]');
       let schedMod = false;
       schedules.forEach((s: any) => {
         if (s.assetId === id) { s.assetName = newName; schedMod = true; }
       });
-      if (schedMod) localStorage.setItem('assetwatch_pm_schedules', JSON.stringify(schedules));
+      if (schedMod) localStorage.setItem('assetwatch_schedules', JSON.stringify(schedules));
 
       const repairs = JSON.parse(localStorage.getItem('assetwatch_repairs') || '[]');
       let repMod = false;
@@ -1312,9 +1323,9 @@ export const getAuditTrails = async (forceFull: boolean = false): Promise<AuditT
   return localAudits.slice(0, 100).sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 };
 
-export const addAuditTrail = async (trail: Omit<AuditTrail, 'id'>): Promise<void> => {
-  const id = `audit-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-  const fullTrail: AuditTrail = { id, ...trail };
+export const addAuditTrail = async (trail: Omit<AuditTrail, 'id'> & { id?: string }): Promise<string> => {
+  const id = trail.id || `audit-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
+  const fullTrail: AuditTrail = { ...trail, id };
   
   // 1. Update LocalStorage first
   initLocalStorageIfNeeded();
@@ -1333,12 +1344,12 @@ export const addAuditTrail = async (trail: Omit<AuditTrail, 'id'>): Promise<void
     try {
       const docRef = doc(db, 'audit_trails', id);
       await setDoc(docRef, sanitizeForFirestore(fullTrail as any));
-      return;
     } catch (e) {
       checkAndNotifyQuotaError(e, 'addAuditTrail');
       console.error('Firebase addAuditTrail failed, saved to localStorage:', e);
     }
   }
+  return id;
 };
 
 // --- SURVEY SERVICES ---
@@ -1373,7 +1384,12 @@ const syncRestoredSurveys = async (surveys: SurveyRecord[], isFirebase: boolean,
     console.warn('Could not load MASTER_BASE_SURVEYS:', e);
   }
 
-  RESTORED_FURNITURE_SURVEYS.forEach(s => masterSurveysMap.set(`${s.assetId}__${s.roundId || 'round-default'}`, s));
+  try {
+    const { RESTORED_FURNITURE_SURVEYS } = await import('../utils/restoredSurveysData');
+    RESTORED_FURNITURE_SURVEYS.forEach(s => masterSurveysMap.set(`${s.assetId}__${s.roundId || 'round-default'}`, s));
+  } catch (e) {
+    console.warn('Could not load RESTORED_FURNITURE_SURVEYS:', e);
+  }
 
   const changedSurveysToSync: SurveyRecord[] = [];
 
@@ -1537,9 +1553,9 @@ export const getSurveys = async (forceFull: boolean = false): Promise<SurveyReco
   return deduped.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 };
 
-export const addSurvey = async (survey: Omit<SurveyRecord, 'id'>): Promise<void> => {
-  const id = `survey-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-  const fullSurvey: SurveyRecord = { id, ...survey };
+export const addSurvey = async (survey: Omit<SurveyRecord, 'id'> & { id?: string }): Promise<string> => {
+  const id = survey.id || `survey-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
+  const fullSurvey: SurveyRecord = { ...survey, id };
   
   // 1. Always write to local storage first as a secure offline cache
   initLocalStorageIfNeeded();
@@ -1584,6 +1600,7 @@ export const addSurvey = async (survey: Omit<SurveyRecord, 'id'>): Promise<void>
   } catch (syncErr) {
     console.warn('Failed to auto-update asset status/image from survey:', syncErr);
   }
+  return id;
 };
 
 export const updateSurvey = async (id: string, updates: Partial<SurveyRecord>): Promise<void> => {
@@ -2036,37 +2053,48 @@ export const updateDepartment = async (id: string, updates: Partial<DepartmentLo
 };
 
 export const deleteDepartment = async (id: string): Promise<void> => {
-  const { isFirebase, db } = getServices();
-  
-  if (isFirebase && db) {
-    try {
-      const docRef = doc(db, 'departments', id);
-      await deleteDoc(docRef);
-      return;
-    } catch (e) {
-      console.error('Firebase deleteDepartment failed, falling back to localStorage:', e);
-    }
-  }
-
-  // LocalStorage Fallback
+  // Always update LocalStorage
   initLocalStorageIfNeeded();
   const depts: DepartmentLocationConfig[] = JSON.parse(localStorage.getItem('assetwatch_departments') || '[]');
   const filtered = depts.filter(d => d.id !== id);
   localStorage.setItem('assetwatch_departments', JSON.stringify(filtered));
+
+  const { isFirebase, db } = getServices();
+  if (isFirebase && db) {
+    try {
+      const docRef = doc(db, 'departments', id);
+      await deleteDoc(docRef);
+    } catch (e) {
+      console.error('Firebase deleteDepartment failed, saved to localStorage:', e);
+    }
+  }
 };
 
 // --- BACKUP & RESTORE ALL DATA ---
 export const exportBackupData = async (): Promise<string> => {
-  const assets = await getAssets();
-  const audits = await getAuditTrails();
-  const repairs = await getRepairs();
-  const surveys = await getSurveys();
-  const rounds = await getSurveyRounds();
-  const departments = await getDepartments();
-  const users = await getUsers();
-  const contracts = await getPMContracts();
-  const schedules = await getPMSchedules();
-  const spareParts = await fetchSpareParts();
+  const [
+    assets,
+    audits,
+    repairs,
+    surveys,
+    rounds,
+    departments,
+    users,
+    contracts,
+    schedules,
+    spareParts
+  ] = await Promise.all([
+    getAssets(),
+    getAuditTrails(),
+    getRepairs(),
+    getSurveys(),
+    getSurveyRounds(),
+    getDepartments(),
+    getUsers(),
+    getPMContracts(),
+    getPMSchedules(),
+    fetchSpareParts()
+  ]);
 
   // Security Sanitization: Strip plaintext passwords from exported backup
   const sanitizedUsers = users.map(u => {
@@ -2287,7 +2315,7 @@ export const getUsers = async (forceFull: boolean = false): Promise<UserAccount[
   const lastUserCheck = Number(sessionStorage.getItem('assetwatch_users_last_fetch') || 0);
   const now = Date.now();
   if (!forceFull && localUsers.length > 0 && now - lastUserCheck < 10 * 60 * 1000) {
-    return localUsers.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return localUsers.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   }
 
   const { isFirebase, db } = getServices();
@@ -2303,14 +2331,14 @@ export const getUsers = async (forceFull: boolean = false): Promise<UserAccount[
       sessionStorage.setItem('assetwatch_users_last_fetch', String(now));
       if (list.length > 0) {
         localStorage.setItem('assetwatch_users', JSON.stringify(list));
-        return list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        return list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
       }
     } catch (e) {
       console.error('Firebase getUsers failed, falling back to localStorage:', e);
     }
   }
 
-  return (localUsers.length > 0 ? localUsers : INITIAL_USERS).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return (localUsers.length > 0 ? localUsers : INITIAL_USERS).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 };
 
 export const addOrUpdateUser = async (user: UserAccount): Promise<void> => {
@@ -2340,23 +2368,21 @@ export const addOrUpdateUser = async (user: UserAccount): Promise<void> => {
 };
 
 export const deleteUser = async (id: string): Promise<void> => {
-  const { isFirebase, db } = getServices();
-  
-  if (isFirebase && db) {
-    try {
-      const docRef = doc(db, 'users', id);
-      await deleteDoc(docRef);
-      return;
-    } catch (e) {
-      console.error('Firebase deleteUser failed, falling back to localStorage:', e);
-    }
-  }
-
-  // LocalStorage Fallback
+  // Always update LocalStorage
   initLocalStorageIfNeeded();
   const users: UserAccount[] = JSON.parse(localStorage.getItem('assetwatch_users') || '[]');
   const filtered = users.filter(u => u.id !== id);
   localStorage.setItem('assetwatch_users', JSON.stringify(filtered));
+
+  const { isFirebase, db } = getServices();
+  if (isFirebase && db) {
+    try {
+      const docRef = doc(db, 'users', id);
+      await deleteDoc(docRef);
+    } catch (e) {
+      console.error('Firebase deleteUser failed, saved to localStorage:', e);
+    }
+  }
 };
 
 // Helper to sync PM Manifest Doc
@@ -2732,21 +2758,20 @@ export const updatePMNotification = async (id: string, updates: Partial<PMNotifi
 };
 
 export const deletePMNotification = async (id: string): Promise<void> => {
-  const { isFirebase, db } = getServices();
-  
-  if (isFirebase && db) {
-    try {
-      await deleteDoc(doc(db, 'pm_notifications', id));
-      return;
-    } catch (e) {
-      console.error('Firebase deletePMNotification failed, falling back to localStorage:', e);
-    }
-  }
-
+  // Always update LocalStorage
   initLocalStorageIfNeeded();
   const notifications: PMNotification[] = JSON.parse(localStorage.getItem('assetwatch_pm_notifications') || '[]');
   const filtered = notifications.filter(n => n.id !== id);
   localStorage.setItem('assetwatch_pm_notifications', JSON.stringify(filtered));
+
+  const { isFirebase, db } = getServices();
+  if (isFirebase && db) {
+    try {
+      await deleteDoc(doc(db, 'pm_notifications', id));
+    } catch (e) {
+      console.error('Firebase deletePMNotification failed, saved to localStorage:', e);
+    }
+  }
 };
 
 export const deletePMSchedule = async (id: string): Promise<void> => {

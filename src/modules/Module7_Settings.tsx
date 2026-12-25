@@ -159,6 +159,7 @@ export const Module7_Settings: React.FC<Module7SettingsProps> = ({
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      URL.revokeObjectURL(url);
     } catch (e) {
       alert('เกิดข้อผิดพลาดในการส่งออกไฟล์แบคอัพ');
     }

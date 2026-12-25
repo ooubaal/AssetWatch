@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { 
   Building, 
   MapPin, 
@@ -55,6 +55,26 @@ export const Module8_Departments: React.FC<Module8DepartmentsProps> = ({
   const [saving, setSaving] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const scheduleClearToast = (type: 'success' | 'error', duration = 3000) => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = setTimeout(() => {
+      if (type === 'success') setSuccessMsg('');
+      else setErrorMsg('');
+      toastTimerRef.current = null;
+    }, duration);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   // Department Map Lightbox / Modal state
   const [viewingMapDept, setViewingMapDept] = useState<DepartmentLocationConfig | null>(null);
@@ -136,7 +156,7 @@ export const Module8_Departments: React.FC<Module8DepartmentsProps> = ({
       await onAddDept(newDeptName, [], currentUsername);
       setNewDeptName('');
       setSuccessMsg(`เพิ่มหน่วยงาน "${newDeptName}" สำเร็จแล้ว!`);
-      setTimeout(() => setSuccessMsg(''), 3500);
+      scheduleClearToast('success', 3500);
     } catch (err: any) {
       setErrorMsg('ไม่สามารถเพิ่มหน่วยงานได้');
     } finally {
@@ -173,7 +193,7 @@ export const Module8_Departments: React.FC<Module8DepartmentsProps> = ({
       await onUpdateDept(deptId, name, dept.locations, dept.locationCreators);
       setEditingDeptId(null);
       setSuccessMsg(`แก้ไขชื่อหน่วยงานเป็น "${name}" สำเร็จ`);
-      setTimeout(() => setSuccessMsg(''), 3000);
+      scheduleClearToast('success', 3000);
     } catch (err) {
       alert('ไม่สามารถแก้ไขชื่อหน่วยงานได้');
     }
@@ -194,7 +214,7 @@ export const Module8_Departments: React.FC<Module8DepartmentsProps> = ({
     const trimmedRoom = roomName.trim();
     if (dept.locations.includes(trimmedRoom)) {
       setErrorMsg(`มีห้อง "${trimmedRoom}" ในหน่วยงานนี้แล้ว`);
-      setTimeout(() => setErrorMsg(''), 3000);
+      scheduleClearToast('error', 3000);
       return;
     }
 
@@ -208,7 +228,7 @@ export const Module8_Departments: React.FC<Module8DepartmentsProps> = ({
       await onUpdateDept(deptId, dept.name, updatedRooms, updatedCreators);
       setNewRoomNames({ ...newRoomNames, [deptId]: '' });
       setSuccessMsg(`เพิ่มห้อง "${trimmedRoom}" สำเร็จ!`);
-      setTimeout(() => setSuccessMsg(''), 3000);
+      scheduleClearToast('success', 3000);
     } catch (err) {
       alert('ไม่สามารถเพิ่มห้องจัดเก็บได้');
     }
@@ -252,7 +272,7 @@ export const Module8_Departments: React.FC<Module8DepartmentsProps> = ({
       setEditingRoom(null);
       setEditingRoomName('');
       setSuccessMsg(`แก้ไขชื่อห้องเป็น "${newName}" สำเร็จ`);
-      setTimeout(() => setSuccessMsg(''), 3000);
+      scheduleClearToast('success', 3000);
     } catch (err) {
       alert('ไม่สามารถแก้ไขชื่อห้องได้');
     }
@@ -306,7 +326,7 @@ export const Module8_Departments: React.FC<Module8DepartmentsProps> = ({
     try {
       await onUpdateDept(dept.id, dept.name, updatedRooms, updatedCreators);
       setSuccessMsg(`ลบห้อง "${roomToDelete}" ออกสำเร็จ`);
-      setTimeout(() => setSuccessMsg(''), 3000);
+      scheduleClearToast('success', 3000);
     } catch (err) {
       alert('ไม่สามารถลบห้องจัดเก็บได้');
     }
@@ -325,7 +345,7 @@ export const Module8_Departments: React.FC<Module8DepartmentsProps> = ({
     try {
       await onDeleteDept(dept.id);
       setSuccessMsg(`ลบหน่วยงาน "${dept.name}" สำเร็จ`);
-      setTimeout(() => setSuccessMsg(''), 3000);
+      scheduleClearToast('success', 3000);
     } catch (err) {
       alert('ไม่สามารถลบแผนกได้');
     }
@@ -342,7 +362,7 @@ export const Module8_Departments: React.FC<Module8DepartmentsProps> = ({
         }
       }
       setSuccessMsg(mapUrl ? 'อัปเดตรูปภาพแผนที่ประจำฝ่ายเรียบร้อยแล้ว' : 'ลบรูปภาพแผนที่ประจำฝ่ายเรียบร้อยแล้ว');
-      setTimeout(() => setSuccessMsg(''), 3000);
+      scheduleClearToast('success', 3000);
     } catch (err: any) {
       alert('เกิดข้อผิดพลาดในการบันทึกรูปภาพแผนที่: ' + (err?.message || 'กรุณาลองใหม่อีกครั้ง'));
     }

@@ -49,7 +49,8 @@ import {
   syncAssetsWithSurveyPhotos,
   isDefaultPlaceholder,
   clearQuotaExceededState,
-  checkAndNotifyQuotaError
+  checkAndNotifyQuotaError,
+  uploadImage
 } from './services/dbService';
 import { loginWithAuth, logoutAuth, ensureFirebaseAuth } from './services/authService';
 
@@ -76,7 +77,6 @@ const ModuleLoadingFallback = () => (
 
 import { Asset, AuditTrail, SurveyRecord, RepairCase, SurveyRound, DepartmentLocationConfig, UserAccount, INITIAL_USERS, PMContract, PMSchedule, PMNotification, SparePart } from './utils/mockData';
 import { X, Camera, AlertCircle, AlertTriangle, Lock, Bell, MapPin, Building, Trash2, RotateCw, CheckCircle2, User as UserIcon } from 'lucide-react';
-import { uploadImage } from './services/dbService';
 
 import { KNOWN_PHOTO_ASSET_IDS, getAssetPhotoUrl } from './utils/assetPhotoRegistry';
 
@@ -115,6 +115,9 @@ function App() {
   const [assets, setAssets] = useState<Asset[]>(() => {
     const cached: Asset[] = loadLocalCache('assetwatch_assets', []);
     return cached.map(a => {
+      if (a.imageDeleted === true || a.hasImage === false) {
+        return a;
+      }
       const isKnown = KNOWN_PHOTO_ASSET_IDS.has(a.id);
       if (isKnown && (!a.imageUrl || isDefaultPlaceholder(a.imageUrl))) {
         return {
@@ -129,9 +132,9 @@ function App() {
   const [audits, setAudits] = useState<AuditTrail[]>(() => loadLocalCache('assetwatch_audits', []));
   const [repairs, setRepairs] = useState<RepairCase[]>(() => loadLocalCache('assetwatch_repairs', []));
   const [surveys, setSurveys] = useState<SurveyRecord[]>(() => loadLocalCache('assetwatch_surveys', []));
-  const [rounds, setRounds] = useState<SurveyRound[]>(() => loadLocalCache('assetwatch_rounds', []));
+  const [rounds, setRounds] = useState<SurveyRound[]>(() => loadLocalCache('assetwatch_survey_rounds', []));
   const [activeRound, setActiveRound] = useState<SurveyRound | null>(() => {
-    const cachedRounds: SurveyRound[] = loadLocalCache('assetwatch_rounds', []);
+    const cachedRounds: SurveyRound[] = loadLocalCache('assetwatch_survey_rounds', []);
     return cachedRounds.find(r => r.status === 'active') || null;
   });
   const [departments, setDepartments] = useState<DepartmentLocationConfig[]>(() => loadLocalCache('assetwatch_departments', []));
@@ -296,7 +299,12 @@ function App() {
   }, [theme]);
 
   // Automated PM/CM alert check
-  const checkAndGeneratePMNotifications = async (scheds: PMSchedule[], notifs: PMNotification[], contractsList: PMContract[]) => {
+  const checkAndGeneratePMNotifications = async (
+    scheds: PMSchedule[],
+    notifs: PMNotification[],
+    contractsList: PMContract[],
+    allAssets: Asset[]
+  ) => {
     const today = new Date();
     const todayStr = today.toISOString().split('T')[0];
     
@@ -304,7 +312,7 @@ function App() {
     warningLimit.setDate(warningLimit.getDate() + 7);
     const warningLimitStr = warningLimit.toISOString().split('T')[0];
 
-    const assetsMap = new Map(assets.map(a => [a.id, a]));
+    const assetsMap = new Map(allAssets.map(a => [a.id, a]));
 
     const newNotifsToAdd: PMNotification[] = [];
 
@@ -381,6 +389,16 @@ function App() {
   const [isGlobalSyncing, setIsGlobalSyncing] = useState(false);
   const [globalSyncSuccess, setGlobalSyncSuccess] = useState(false);
   const globalSyncTimerRef = useRef<any>(null);
+  const refreshTimerRef = useRef<any>(null);
+  const toastTimerRef = useRef<any>(null);
+
+  useEffect(() => {
+    return () => {
+      if (globalSyncTimerRef.current) clearTimeout(globalSyncTimerRef.current);
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   // Load data from Firestore/LocalStorage (Universal Delta Sync enabled)
   const fetchAllData = async (forcePMCheck = false, forceFull = false) => {
@@ -447,7 +465,7 @@ function App() {
         const now = Date.now();
         if (forcePMCheck || now - lastPMCheckRef.current > 10 * 60 * 1000) {
           lastPMCheckRef.current = now;
-          checkAndGeneratePMNotifications(allSchedules, allPMNotifs, allContracts)
+          checkAndGeneratePMNotifications(allSchedules, allPMNotifs, allContracts, syncedAssets)
             .then(() => getPMNotifications())
             .then(updated => setPmNotifications(updated))
             .catch(err => console.warn('Background PM check skipped:', err));
@@ -508,18 +526,21 @@ function App() {
       setSyncStatusSuccess(true);
       const timeStr = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
       setRefreshToastMsg(`✓ รีเฟรชและซิงค์ข้อมูลเครื่องนี้สำเร็จ (${timeStr} น.)`);
-      setTimeout(() => {
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = setTimeout(() => {
         setIsDeviceRefreshing(false);
         setSyncStatusSuccess(false);
       }, 1200);
-      setTimeout(() => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = setTimeout(() => {
         setRefreshToastMsg(null);
       }, 3500);
     } catch (err: any) {
       console.error('Device refresh error:', err);
       setIsDeviceRefreshing(false);
       setRefreshToastMsg('⚠️ ซิงค์ข้อมูลไม่สำเร็จ: ' + (err?.message || 'กรุณาลองใหม่อีกครั้ง'));
-      setTimeout(() => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = setTimeout(() => {
         setRefreshToastMsg(null);
       }, 4000);
     }
@@ -623,7 +644,9 @@ function App() {
 
     // Timeout duration: 30 minutes in milliseconds (30 * 60 * 1000)
     const INACTIVITY_TIMEOUT = 30 * 60 * 1000;
-    let timeoutId: any;
+    const THROTTLE_MS = 1000;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    let lastResetAt = 0;
 
     const handleLogoutDueToInactivity = () => {
       handleLogout();
@@ -631,7 +654,10 @@ function App() {
     };
 
     const resetTimer = () => {
-      if (timeoutId) clearTimeout(timeoutId);
+      const now = Date.now();
+      if (lastResetAt > 0 && now - lastResetAt < THROTTLE_MS) return;
+      lastResetAt = now;
+      if (timeoutId !== undefined) clearTimeout(timeoutId);
       timeoutId = setTimeout(handleLogoutDueToInactivity, INACTIVITY_TIMEOUT);
     };
 
@@ -836,21 +862,23 @@ function App() {
   };
 
   const handleLogAudit = async (trail: Omit<AuditTrail, 'id' | 'timestamp'>) => {
-    const newTrail: AuditTrail = {
+    const draftTrail: AuditTrail = {
       ...trail,
       id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       timestamp: new Date().toISOString()
     };
-    await addAuditTrail(newTrail);
-    setAudits(prev => [newTrail, ...prev]);
+    const canonicalId = await addAuditTrail(draftTrail);
+    const newTrail: AuditTrail = { ...draftTrail, id: canonicalId };
+    setAudits(prev => [newTrail, ...prev.filter(a => a.id !== canonicalId)]);
   };
 
   const handleAddSurvey = async (survey: Omit<SurveyRecord, 'id'>) => {
-    const surveyWithId: SurveyRecord = {
+    const draftSurvey: SurveyRecord = {
       ...survey,
       id: `survey-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
     };
-    await addSurvey(surveyWithId);
+    const canonicalId = await addSurvey(draftSurvey);
+    const surveyWithId: SurveyRecord = { ...draftSurvey, id: canonicalId };
     
     // 1. Optimistically update local surveys state immediately (0 cloud reads)
     const nextSurveys = [surveyWithId, ...surveys.filter(s => s.id !== surveyWithId.id)];

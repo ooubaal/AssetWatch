@@ -1,29 +1,45 @@
-import React, { useState } from 'react';
-import { History, Search, Filter, ShieldAlert, ArrowRight } from 'lucide-react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { History, Search, Filter, ShieldAlert, ArrowRight, ChevronLeft, ChevronRight } from 'lucide-react';
 import { AuditTrail } from '../utils/mockData';
 
 interface Module6AuditTrailProps {
   audits: AuditTrail[];
 }
 
+const AUDIT_PAGE_SIZE = 50;
+
 export const Module6_AuditTrail: React.FC<Module6AuditTrailProps> = ({ audits }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [actionFilter, setActionFilter] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
 
   // Filter logs safely against null/undefined
-  const filteredAudits = audits.filter(item => {
-    if (!item) return false;
+  const filteredAudits = useMemo(() => {
     const term = searchTerm.toLowerCase().trim();
-    const matchesSearch = !term ||
-      (item.operator || '').toLowerCase().includes(term) ||
-      (item.assetName || '').toLowerCase().includes(term) ||
-      (item.assetId || '').toLowerCase().includes(term) ||
-      (item.details || '').toLowerCase().includes(term);
-      
-    const matchesAction = actionFilter ? item.action === actionFilter : true;
+    return audits.filter(item => {
+      if (!item) return false;
+      const matchesSearch = !term ||
+        (item.operator || '').toLowerCase().includes(term) ||
+        (item.assetName || '').toLowerCase().includes(term) ||
+        (item.assetId || '').toLowerCase().includes(term) ||
+        (item.details || '').toLowerCase().includes(term);
 
-    return matchesSearch && matchesAction;
-  });
+      const matchesAction = actionFilter ? item.action === actionFilter : true;
+
+      return matchesSearch && matchesAction;
+    });
+  }, [audits, searchTerm, actionFilter]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, actionFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredAudits.length / AUDIT_PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedAudits = useMemo(() => {
+    const start = (safePage - 1) * AUDIT_PAGE_SIZE;
+    return filteredAudits.slice(start, start + AUDIT_PAGE_SIZE);
+  }, [filteredAudits, safePage]);
 
   const actionLabels: Record<AuditTrail['action'], string> = {
     'create': 'ขึ้นทะเบียนใหม่',
@@ -121,7 +137,7 @@ export const Module6_AuditTrail: React.FC<Module6AuditTrailProps> = ({ audits })
               </tr>
             </thead>
             <tbody>
-              {filteredAudits.map((item) => (
+              {paginatedAudits.map((item) => (
                 <tr key={item.id} className="audit-table-row animate-fade-in">
                   <td>
                     <div className="audit-date-cell">
@@ -173,6 +189,37 @@ export const Module6_AuditTrail: React.FC<Module6AuditTrailProps> = ({ audits })
               ))}
             </tbody>
           </table>
+
+          {totalPages > 1 && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.85rem 1rem', borderTop: '1px solid var(--border)', flexWrap: 'wrap', gap: '0.5rem' }}>
+              <span style={{ fontSize: '0.825rem', color: 'var(--text-secondary)' }}>
+                แสดง {((safePage - 1) * AUDIT_PAGE_SIZE) + 1}–{Math.min(safePage * AUDIT_PAGE_SIZE, filteredAudits.length)} จาก {filteredAudits.length} รายการ
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={safePage <= 1}
+                  onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}
+                >
+                  <ChevronLeft size={14} /> ก่อนหน้า
+                </button>
+                <span style={{ fontSize: '0.825rem', fontWeight: 600 }}>
+                  หน้า {safePage} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}
+                >
+                  ถัดไป <ChevronRight size={14} />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

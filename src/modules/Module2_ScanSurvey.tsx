@@ -125,6 +125,7 @@ export const Module2_ScanSurvey: React.FC<Module2ScanSurveyProps> = ({
   const hasExistingImage = useMemo(() => {
     if (!scannedAsset) return false;
     if (scannedAsset.imageUrl && !isDefaultPlaceholder(scannedAsset.imageUrl)) return true;
+    if ((scannedAsset as any).imageDeleted === true || scannedAsset.hasImage === false) return false;
     if ((scannedAsset as any).hasImage) return true;
     if (KNOWN_PHOTO_ASSET_IDS.has(scannedAsset.id)) return true;
     const withPhoto = surveys.some(
@@ -166,6 +167,14 @@ export const Module2_ScanSurvey: React.FC<Module2ScanSurveyProps> = ({
         return;
       }
 
+      // 2.2 Respect explicit deleted-photo marker before falling back to bundled registry
+      if ((asset as any).imageDeleted === true || asset.hasImage === false) {
+        setLoadedImage(null);
+        setImageSource(null);
+        setIsLoadingImage(false);
+        return;
+      }
+
       // 2.5 Check static bundled asset photo registry (0 ms, 0 cloud reads, offline ready!)
       const registryUrl = getAssetPhotoUrl(asset.id);
       if (registryUrl) {
@@ -200,6 +209,19 @@ export const Module2_ScanSurvey: React.FC<Module2ScanSurveyProps> = ({
   const [isSavingQuickNote, setIsSavingQuickNote] = useState(false);
   const [attachImageFile, setAttachImageFile] = useState<File | null>(null);
   const [attachImagePreview, setAttachImagePreview] = useState<string | null>(null);
+  const attachImagePreviewRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    attachImagePreviewRef.current = attachImagePreview;
+  }, [attachImagePreview]);
+
+  useEffect(() => {
+    return () => {
+      if (attachImagePreviewRef.current && attachImagePreviewRef.current.startsWith('blob:')) {
+        URL.revokeObjectURL(attachImagePreviewRef.current);
+      }
+    };
+  }, []);
   
   const [saving, setSaving] = useState(false);
   const [surveySuccess, setSurveySuccess] = useState(false);
@@ -249,7 +271,10 @@ export const Module2_ScanSurvey: React.FC<Module2ScanSurveyProps> = ({
   }, [selectedDept]);
 
   // Extract unique departments for dropdown
-  const uniqueDepts = Array.from(new Set(assets.map(a => a.department).filter(Boolean)));
+  const uniqueDepts = useMemo(
+    () => Array.from(new Set(assets.map(a => a.department).filter(Boolean))),
+    [assets]
+  );
 
   // Save selected department to localstorage
   const handleDeptChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
@@ -371,17 +396,17 @@ export const Module2_ScanSurvey: React.FC<Module2ScanSurveyProps> = ({
   }, [filteredChecklist, checklistSearch, checklistLocationFilter, checklistSortBy, surveyTimestampMap]);
 
   const pendingList = useMemo(() => {
-    return processedList.filter((asset: Asset) => !isAssetSurveyedInRound(asset.id));
-  }, [processedList, surveys, activeRound]);
+    return processedList.filter((asset: Asset) => !surveyTimestampMap.has(asset.id));
+  }, [processedList, surveyTimestampMap]);
 
   const completedList = useMemo(() => {
-    return processedList.filter((asset: Asset) => isAssetSurveyedInRound(asset.id));
-  }, [processedList, surveys, activeRound]);
+    return processedList.filter((asset: Asset) => surveyTimestampMap.has(asset.id));
+  }, [processedList, surveyTimestampMap]);
 
   const totalInList = filteredChecklist.length;
   const surveyedInList = useMemo(() => {
-    return filteredChecklist.filter((asset: Asset) => isAssetSurveyedInRound(asset.id)).length;
-  }, [filteredChecklist, surveys, activeRound]);
+    return filteredChecklist.filter((asset: Asset) => surveyTimestampMap.has(asset.id)).length;
+  }, [filteredChecklist, surveyTimestampMap]);
 
   const progressPercent = totalInList > 0 ? Math.round((surveyedInList / totalInList) * 100) : 0;
 

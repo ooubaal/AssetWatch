@@ -35,28 +35,32 @@ export const InAppCameraModal: React.FC<InAppCameraModalProps> = ({
   const videoRef = useRef<HTMLVideoElement>(null);
   const fallbackNativeInputRef = useRef<HTMLInputElement>(null);
   const isMountedRef = useRef(true);
+  const streamRef = useRef<MediaStream | null>(null);
+  const capturedBlobUrlRef = useRef<string | null>(null);
 
   // Stop current active media stream safely
   const stopStream = useCallback(() => {
-    if (stream) {
-      stream.getTracks().forEach(track => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(track => {
         try { track.stop(); } catch {}
       });
+      streamRef.current = null;
       setStream(null);
     }
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
-  }, [stream]);
+  }, []);
 
   // Clean up captured photo preview blob URL
   const clearCaptured = useCallback(() => {
-    if (capturedBlobUrl) {
-      URL.revokeObjectURL(capturedBlobUrl);
+    if (capturedBlobUrlRef.current) {
+      URL.revokeObjectURL(capturedBlobUrlRef.current);
+      capturedBlobUrlRef.current = null;
       setCapturedBlobUrl(null);
     }
     setCapturedFile(null);
-  }, [capturedBlobUrl]);
+  }, []);
 
   // Handler for fallback native camera capture
   const handleNativeFallbackChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -75,10 +79,11 @@ export const InAppCameraModal: React.FC<InAppCameraModalProps> = ({
 
     try {
       // Release existing stream before requesting new one
-      if (stream) {
-        stream.getTracks().forEach(track => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach(track => {
           try { track.stop(); } catch {}
         });
+        streamRef.current = null;
         setStream(null);
       }
 
@@ -173,6 +178,7 @@ export const InAppCameraModal: React.FC<InAppCameraModalProps> = ({
         return;
       }
 
+      streamRef.current = mediaStream;
       setStream(mediaStream);
 
       // Check hardware torch capabilities
@@ -196,7 +202,7 @@ export const InAppCameraModal: React.FC<InAppCameraModalProps> = ({
         setIsInitializing(false);
       }
     }
-  }, [idealWidth, idealHeight, stream]);
+  }, [idealWidth, idealHeight]);
 
   // Initial mount / open watcher
   useEffect(() => {
@@ -218,8 +224,9 @@ export const InAppCameraModal: React.FC<InAppCameraModalProps> = ({
 
   // Torch toggle handler
   const toggleTorch = async () => {
-    if (!stream) return;
-    const track = stream.getVideoTracks()[0];
+    const activeStream = streamRef.current || stream;
+    if (!activeStream) return;
+    const track = activeStream.getVideoTracks()[0];
     if (!track) return;
     try {
       const nextTorch = !torchOn;
@@ -292,7 +299,11 @@ export const InAppCameraModal: React.FC<InAppCameraModalProps> = ({
           type: 'image/jpeg',
           lastModified: timestamp
         });
+        if (capturedBlobUrlRef.current) {
+          URL.revokeObjectURL(capturedBlobUrlRef.current);
+        }
         const previewUrl = URL.createObjectURL(blob);
+        capturedBlobUrlRef.current = previewUrl;
         setCapturedBlobUrl(previewUrl);
         setCapturedFile(file);
       }

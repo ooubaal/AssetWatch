@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { 
   Database, 
   QrCode, 
@@ -30,43 +30,66 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const isOrgWideView = currentUser?.role === 'admin' || currentUser?.role === 'manager';
   const userDept = currentUser?.department;
 
-  const scopedAssets = isOrgWideView ? assets : assets.filter(a => a.department === userDept);
-  const scopedRepairs = isOrgWideView ? repairs : repairs.filter(r => {
-    const asset = assets.find(a => a.id === r.assetId);
-    return asset?.department === userDept;
-  });
-  const scopedSurveys = isOrgWideView ? surveys : surveys.filter(s => {
-    const asset = assets.find(a => a.id === s.assetId);
-    return asset?.department === userDept;
-  });
-
-  // Analytical Calculations
-  const totalAssets = scopedAssets.length;
-  
-  const activeRepairs = scopedRepairs.filter(r => r.status !== 'completed').length;
-  
-  // Surveys done today
-  const todayStr = new Date().toISOString().split('T')[0];
-  const surveysToday = scopedSurveys.filter(s => {
-    try {
-      const sDate = new Date(s.timestamp).toISOString().split('T')[0];
-      return sDate === todayStr;
-    } catch {
-      return false;
+  const assetMap = useMemo(() => {
+    const map = new Map<string, Asset>();
+    for (const a of assets) {
+      map.set(a.id, a);
     }
-  }).length;
+    return map;
+  }, [assets]);
 
-  // Survey Coverage calculation
-  // Distinct assets surveyed today or overall in current session
-  const distinctSurveyedIds = new Set(scopedSurveys.map(s => s.assetId));
-  const totalSurveyed = distinctSurveyedIds.size;
-  const surveyPercent = totalAssets > 0 ? Math.round((totalSurveyed / totalAssets) * 100) : 0;
+  const toLocalDateStr = (date: Date) => {
+    const y = date.getFullYear();
+    const m = String(date.getMonth() + 1).padStart(2, '0');
+    const d = String(date.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  };
 
-  // Status Distribution
-  const statusCounts = scopedAssets.reduce((acc, curr) => {
-    acc[curr.status] = (acc[curr.status] || 0) + 1;
-    return acc;
-  }, {} as Record<string, number>);
+  const {
+    totalAssets,
+    activeRepairs,
+    surveysToday,
+    totalSurveyed,
+    surveyPercent,
+    statusCounts,
+    recentRepairs
+  } = useMemo(() => {
+    const scopedAssets = isOrgWideView ? assets : assets.filter(a => a.department === userDept);
+    const scopedRepairs = isOrgWideView
+      ? repairs
+      : repairs.filter(r => assetMap.get(r.assetId)?.department === userDept);
+    const scopedSurveys = isOrgWideView
+      ? surveys
+      : surveys.filter(s => assetMap.get(s.assetId)?.department === userDept);
+
+    const totalAssets = scopedAssets.length;
+    const activeRepairs = scopedRepairs.filter(r => r.status !== 'completed').length;
+
+    const todayStr = toLocalDateStr(new Date());
+    let surveysToday = 0;
+    const distinctSurveyedIds = new Set<string>();
+    for (const s of scopedSurveys) {
+      distinctSurveyedIds.add(s.assetId);
+      try {
+        const sDate = toLocalDateStr(new Date(s.timestamp));
+        if (sDate === todayStr) surveysToday++;
+      } catch {
+        // ignore invalid timestamp
+      }
+    }
+
+    const totalSurveyed = distinctSurveyedIds.size;
+    const surveyPercent = totalAssets > 0 ? Math.round((totalSurveyed / totalAssets) * 100) : 0;
+
+    const statusCounts: Record<string, number> = {};
+    for (const curr of scopedAssets) {
+      statusCounts[curr.status] = (statusCounts[curr.status] || 0) + 1;
+    }
+
+    const recentRepairs = scopedRepairs.slice(0, 3);
+
+    return { totalAssets, activeRepairs, surveysToday, totalSurveyed, surveyPercent, statusCounts, recentRepairs };
+  }, [isOrgWideView, userDept, assets, repairs, surveys, assetMap]);
 
   const statusColors: Record<string, string> = {
     'ใช้งานได้': 'success',
@@ -76,9 +99,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
     'รอโอน': 'primary',
     'อื่นๆ': 'muted'
   };
-
-  // Recent 3 repairs
-  const recentRepairs = scopedRepairs.slice(0, 3);
 
   // High-fidelity active analytics summary
   return (

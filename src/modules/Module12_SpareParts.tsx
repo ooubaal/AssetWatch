@@ -74,7 +74,7 @@ export const Module12_SpareParts: React.FC<Module12SparePartsProps> = ({
   // Transaction form states
   const [txQty, setTxQty] = useState(1);
   const [txUnitPrice, setTxUnitPrice] = useState('');
-  const [txDate, setTxDate] = useState(new Date().toISOString().split('T')[0]);
+  const [txDate, setTxDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [txRefDoc, setTxRefDoc] = useState('');
   const [txSupplier, setTxSupplier] = useState('');
   const [txSupplierContact, setTxSupplierContact] = useState('');

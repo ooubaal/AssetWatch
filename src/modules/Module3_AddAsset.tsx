@@ -84,6 +84,31 @@ export const Module3_AddAsset: React.FC<Module3AddAssetProps> = ({
   // Batch & Single Row Photos state for Mass Import
   const [batchImageFiles, setBatchImageFiles] = useState<Map<string, { file: File; previewUrl: string }>>(new Map());
   const [rowCustomImages, setRowCustomImages] = useState<Map<number, { file: File; previewUrl: string }>>(new Map());
+  const batchImageFilesRef = useRef(batchImageFiles);
+  const rowCustomImagesRef = useRef(rowCustomImages);
+
+  useEffect(() => {
+    batchImageFilesRef.current = batchImageFiles;
+  }, [batchImageFiles]);
+
+  useEffect(() => {
+    rowCustomImagesRef.current = rowCustomImages;
+  }, [rowCustomImages]);
+
+  const revokePreviewMap = (map: Map<any, { file: File; previewUrl: string }>) => {
+    map.forEach(entry => {
+      if (entry.previewUrl && entry.previewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(entry.previewUrl);
+      }
+    });
+  };
+
+  useEffect(() => {
+    return () => {
+      revokePreviewMap(batchImageFilesRef.current);
+      revokePreviewMap(rowCustomImagesRef.current);
+    };
+  }, []);
   const [savingProgress, setSavingProgress] = useState<{ current: number; total: number } | null>(null);
   
   interface ParsedAssetRow {
@@ -178,6 +203,10 @@ export const Module3_AddAsset: React.FC<Module3AddAssetProps> = ({
       const baseName = file.name.substring(0, file.name.lastIndexOf('.')) || file.name;
       const norm = normalizeId(baseName);
       if (norm) {
+        const prev = newMap.get(norm);
+        if (prev?.previewUrl && prev.previewUrl.startsWith('blob:')) {
+          URL.revokeObjectURL(prev.previewUrl);
+        }
         newMap.set(norm, {
           file,
           previewUrl: URL.createObjectURL(file)
@@ -189,6 +218,10 @@ export const Module3_AddAsset: React.FC<Module3AddAssetProps> = ({
 
   const handleRowImageChange = (rowNum: number, file: File) => {
     const newMap = new Map(rowCustomImages);
+    const prev = newMap.get(rowNum);
+    if (prev?.previewUrl && prev.previewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(prev.previewUrl);
+    }
     newMap.set(rowNum, {
       file,
       previewUrl: URL.createObjectURL(file)
@@ -877,6 +910,8 @@ export const Module3_AddAsset: React.FC<Module3AddAssetProps> = ({
     setFileData('');
     setFileName('');
     setParsedRows([]);
+    revokePreviewMap(batchImageFiles);
+    revokePreviewMap(rowCustomImages);
     setBatchImageFiles(new Map());
     setRowCustomImages(new Map());
     setMassSuccess(false);
@@ -1654,7 +1689,10 @@ export const Module3_AddAsset: React.FC<Module3AddAssetProps> = ({
                   <button
                     type="button"
                     className="btn btn-ghost btn-xs"
-                    onClick={() => setBatchImageFiles(new Map())}
+                    onClick={() => {
+                      revokePreviewMap(batchImageFiles);
+                      setBatchImageFiles(new Map());
+                    }}
                     style={{ marginTop: '0.5rem', color: 'var(--danger)', fontSize: '0.75rem', padding: '0.25rem 0.5rem', border: '1px solid var(--border)', background: 'var(--bg-secondary)', width: 'fit-content' }}
                   >
                     <Trash2 size={12} /> ล้างรูปถ่ายแบบกลุ่ม ({batchImageFiles.size} รูป)

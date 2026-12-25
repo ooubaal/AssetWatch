@@ -28,6 +28,7 @@ export interface AssetManifestItem {
   note?: string;
   imageUrl?: string; // Kept only if light Storage URL; Base64 is stripped to keep doc < 1MB
   hasImage: boolean;
+  imageDeleted?: boolean;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -120,6 +121,25 @@ import { KNOWN_PHOTO_ASSET_IDS, getAssetPhotoUrl } from '../utils/assetPhotoRegi
 // --- TRANSFORMERS ---
 
 export const toAssetManifestItem = (asset: Asset): AssetManifestItem => {
+  const isImageDeleted = asset.imageDeleted === true || asset.hasImage === false;
+  if (isImageDeleted) {
+    return {
+      id: asset.id,
+      name: asset.name || '',
+      location: asset.location || '',
+      department: asset.department || '',
+      status: asset.status || 'ใช้งานได้',
+      receivedDate: asset.receivedDate || '',
+      source: asset.source || '',
+      responsiblePerson: asset.responsiblePerson || '',
+      note: asset.note || '',
+      imageUrl: '',
+      hasImage: false,
+      imageDeleted: true,
+      createdAt: asset.createdAt || new Date().toISOString(),
+      updatedAt: asset.updatedAt || new Date().toISOString()
+    };
+  }
   const { cleanUrl, hasHeavyPayload } = stripHeavyPayload(asset.imageUrl);
   const isKnown = KNOWN_PHOTO_ASSET_IDS.has(asset.id);
   return {
@@ -246,6 +266,29 @@ export const mergeAssetsWithLocalCache = (
     .map(item => {
       manifestIds.add(item.id);
       const local = localMap.get(item.id);
+      const itemHasExplicitDelete = item.imageDeleted === true || item.hasImage === false;
+      const localHasExplicitDelete = local?.imageDeleted === true || local?.hasImage === false;
+      const isImageDeleted = itemHasExplicitDelete || (!item.imageUrl && !item.hasImage && localHasExplicitDelete);
+
+      if (isImageDeleted) {
+        return {
+          id: item.id,
+          name: item.name,
+          location: item.location,
+          department: item.department,
+          status: item.status,
+          receivedDate: item.receivedDate || '',
+          source: item.source || '',
+          responsiblePerson: item.responsiblePerson || '',
+          note: item.note || '',
+          imageUrl: '',
+          hasImage: false,
+          imageDeleted: true,
+          createdAt: item.createdAt || '',
+          updatedAt: item.updatedAt || ''
+        };
+      }
+
       let finalImageUrl = item.imageUrl || '';
       
       // If manifest stripped heavy base64, but local machine already has the image cached, keep the local image!
@@ -411,8 +454,8 @@ const fetchManifestDeduped = async <T,>(key: string, fetcher: () => Promise<T>):
 };
 
 // 1. Assets Manifest
-export const fetchAssetsManifestDoc = async (db: any): Promise<AssetsManifestDoc | null> => {
-  return fetchManifestDeduped('assets', async () => {
+export const fetchAssetsManifestDoc = async (db: any, bypassCache: boolean = false): Promise<AssetsManifestDoc | null> => {
+  const fetcher = async () => {
     try {
       const snap = await getDoc(doc(db, 'manifests', 'assets'));
       if (snap.exists()) {
@@ -427,7 +470,8 @@ export const fetchAssetsManifestDoc = async (db: any): Promise<AssetsManifestDoc
       console.warn('Failed to fetch manifests/assets doc:', err);
       return null;
     }
-  });
+  };
+  return bypassCache ? fetcher() : fetchManifestDeduped('assets', fetcher);
 };
 
 export const saveAssetsManifestDoc = async (
@@ -436,7 +480,7 @@ export const saveAssetsManifestDoc = async (
   extraDeletedIds: string[] = []
 ): Promise<void> => {
   try {
-    const existing = await fetchAssetsManifestDoc(db);
+    const existing = await fetchAssetsManifestDoc(db, true);
     const existingDeleted = existing?.deletedIds || [];
     const localDeleted = getLocalDeletedAssetIds();
     const allDeletedSet = new Set([...existingDeleted, ...localDeleted, ...extraDeletedIds]);
@@ -463,8 +507,8 @@ export const saveAssetsManifestDoc = async (
 };
 
 // 2. Surveys Manifest
-export const fetchSurveysManifestDoc = async (db: any): Promise<SurveysManifestDoc | null> => {
-  return fetchManifestDeduped('surveys', async () => {
+export const fetchSurveysManifestDoc = async (db: any, bypassCache: boolean = false): Promise<SurveysManifestDoc | null> => {
+  const fetcher = async () => {
     try {
       const snap = await getDoc(doc(db, 'manifests', 'surveys'));
       if (snap.exists()) {
@@ -475,13 +519,14 @@ export const fetchSurveysManifestDoc = async (db: any): Promise<SurveysManifestD
       console.warn('Failed to fetch manifests/surveys doc:', err);
       return null;
     }
-  });
+  };
+  return bypassCache ? fetcher() : fetchManifestDeduped('surveys', fetcher);
 };
 
 export const saveSurveysManifestDoc = async (db: any, surveys: SurveyRecord[]): Promise<void> => {
   try {
     // 1. Fetch current manifest first so items from other devices are NEVER lost
-    const existing = await fetchSurveysManifestDoc(db);
+    const existing = await fetchSurveysManifestDoc(db, true);
     const existingItems = existing?.items || [];
 
     const surveyMap = new Map<string, any>();

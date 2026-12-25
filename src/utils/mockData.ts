@@ -12,6 +12,7 @@ export interface Asset {
   note: string;
   status: 'ใช้งานได้' | 'รอจำหน่าย' | 'ชำรุด' | 'ขอป้ายรหัสใหม่' | 'รอโอน' | 'อื่นๆ';
   hasImage?: boolean;
+  imageDeleted?: boolean;
   createdBy?: string;
   createdAt: string;
   updatedAt: string;

@@ -43,11 +43,28 @@ export const waitForGlobalCameraTeardown = async (): Promise<void> => {
 };
 
 // Built-in Web Audio API scanner beep (identical to handheld Honeywell/Zebra scanners)
-const playScannerBeep = (isSuccess = true) => {
+let sharedAudioContext: AudioContext | null = null;
+
+const getSharedAudioContext = (): AudioContext | null => {
   try {
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    if (!AudioCtx) return null;
+    if (!sharedAudioContext || sharedAudioContext.state === 'closed') {
+      sharedAudioContext = new AudioCtx();
+    }
+    if (sharedAudioContext.state === 'suspended') {
+      sharedAudioContext.resume().catch(() => {});
+    }
+    return sharedAudioContext;
+  } catch {
+    return null;
+  }
+};
+
+const playScannerBeep = (isSuccess = true) => {
+  try {
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
@@ -103,11 +120,40 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
   const isScannedRecentlyRef = useRef<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
   const isPausedRef = useRef<boolean>(isPaused);
+  const onScanSuccessRef = useRef(onScanSuccess);
+  const onScanFailureRef = useRef(onScanFailure);
+  const timeoutsRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
 
-  // Keep isPausedRef synced without re-triggering scanner effects
+  const scheduleTimeout = useCallback((fn: () => void, ms: number) => {
+    const id = setTimeout(() => {
+      timeoutsRef.current.delete(id);
+      fn();
+    }, ms);
+    timeoutsRef.current.add(id);
+    return id;
+  }, []);
+
+  // Keep refs synced without re-triggering scanner effects
   useEffect(() => {
     isPausedRef.current = isPaused;
   }, [isPaused]);
+
+  useEffect(() => {
+    onScanSuccessRef.current = onScanSuccess;
+  }, [onScanSuccess]);
+
+  useEffect(() => {
+    onScanFailureRef.current = onScanFailure;
+  }, [onScanFailure]);
+
+  // Clear all pending timeouts on unmount
+  useEffect(() => {
+    const timeouts = timeoutsRef.current;
+    return () => {
+      timeouts.forEach(id => clearTimeout(id));
+      timeouts.clear();
+    };
+  }, []);
 
   // Unique DOM ID per component instance to prevent DOM collision in fast remounts
   const scannerIdRef = useRef<string>(`assetwatch-qr-reader-${Math.random().toString(36).slice(2, 7)}`);
@@ -136,16 +182,16 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
       // ignore haptic error
     }
 
-    onScanSuccess(code);
+    onScanSuccessRef.current(code);
 
     // Cooldown to prevent multi-triggering
-    setTimeout(() => {
+    scheduleTimeout(() => {
       if (isMountedRef.current) {
         isScannedRecentlyRef.current = false;
         setLastScannedCode(null);
       }
     }, 1200);
-  }, [onScanSuccess]);
+  }, [scheduleTimeout]);
 
   // Helper to apply hardware constraints (focus, zoom, torch) to active video track
   const applyTrackSettings = useCallback(async (zoomLevel: number, torchState: boolean) => {
@@ -220,7 +266,7 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
     const y = e.clientY - rect.top;
 
     setFocusRingPos({ x, y });
-    setTimeout(() => {
+    scheduleTimeout(() => {
       if (isMountedRef.current) setFocusRingPos(null);
     }, 1000);
 
@@ -557,7 +603,7 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
             triggerSuccessFeedback(decodedText);
           },
           (errorMessage) => {
-            if (onScanFailure) onScanFailure(errorMessage);
+            if (onScanFailureRef.current) onScanFailureRef.current(errorMessage);
           }
         );
 
@@ -569,7 +615,7 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
         setIsInitializing(false);
 
         // Apply initial track settings (Autofocus & start at 1.0x true view)
-        setTimeout(() => {
+        scheduleTimeout(() => {
           if (!isMountedRef.current || isCancelled) return;
           applyTrackSettings(1.0, false);
 
@@ -652,8 +698,10 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
     
     try {
       const devices = await Html5Qrcode.getCameras();
+      if (!isMountedRef.current) return;
       if (devices && devices.length > 1) {
         await stopScanner();
+        if (!isMountedRef.current) return;
         
         const currentIndex = devices.findIndex(d => d.id === activeCameraId);
         const nextIndex = (currentIndex + 1) % devices.length;
@@ -688,10 +736,18 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
             } as any
           },
           (decodedText) => triggerSuccessFeedback(decodedText),
-          onScanFailure
+          (errorMessage) => {
+            if (onScanFailureRef.current) onScanFailureRef.current(errorMessage);
+          }
         );
 
-        setTimeout(() => {
+        if (!isMountedRef.current) {
+          await stopScanner();
+          return;
+        }
+
+        scheduleTimeout(() => {
+          if (!isMountedRef.current) return;
           applyTrackSettings(currentZoom, torchOn);
 
           const videoEl = document.querySelector(`#${scannerId} video`) as HTMLVideoElement | null;

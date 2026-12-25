@@ -87,6 +87,15 @@ export const AssetModal: React.FC<AssetModalProps> = ({
   const [noteText, setNoteText] = useState(asset.note || '');
   const [isSavingNote, setIsSavingNote] = useState(false);
   const [isDeletingImage, setIsDeletingImage] = useState(false);
+  const [assetImageOverride, setAssetImageOverride] = useState<string | null | undefined>(undefined);
+  const [isAssetImageDeletedLocal, setIsAssetImageDeletedLocal] = useState(false);
+  const [deletedSurveyImageIds, setDeletedSurveyImageIds] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    setAssetImageOverride(undefined);
+    setIsAssetImageDeletedLocal(false);
+    setDeletedSurveyImageIds(new Set());
+  }, [asset.id]);
 
   const isAllowedToEdit = (targetAsset: Asset): boolean => {
     if (!currentUser) return false;
@@ -204,7 +213,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
 
     setIsDeletingImage(true);
     try {
-      await updateAsset(asset.id, { imageUrl: '' });
+      await updateAsset(asset.id, { imageUrl: '', hasImage: false, imageDeleted: true } as any);
       await addAuditTrail({
         assetId: asset.id,
         assetName: asset.name,
@@ -217,8 +226,10 @@ export const AssetModal: React.FC<AssetModalProps> = ({
         timestamp: new Date().toISOString()
       });
 
-      asset.imageUrl = '';
+      setAssetImageOverride('');
+      setIsAssetImageDeletedLocal(true);
       setLoadedImage(null);
+      setImageSource(null);
       alert('ลบรูปภาพครุภัณฑ์เรียบร้อยแล้ว');
       if (onRefreshData) {
         onRefreshData();
@@ -258,7 +269,11 @@ export const AssetModal: React.FC<AssetModalProps> = ({
         timestamp: new Date().toISOString()
       });
 
-      surveyItem.imageUrl = '';
+      setDeletedSurveyImageIds(prev => {
+        const next = new Set(prev);
+        next.add(surveyItem.id);
+        return next;
+      });
       alert('ลบรูปภาพผลการตรวจนับเรียบร้อยแล้ว');
       if (onRefreshData) {
         onRefreshData();
@@ -328,7 +343,13 @@ export const AssetModal: React.FC<AssetModalProps> = ({
   // Filter lists for this specific asset
   const assetAudits = audits.filter(a => a.assetId === asset.id);
   const assetRepairs = repairs.filter(r => r.assetId === asset.id);
-  const assetSurveys = surveys.filter(s => s.assetId === asset.id);
+  const assetSurveys = useMemo(
+    () =>
+      surveys
+        .filter(s => s.assetId === asset.id)
+        .map(s => (deletedSurveyImageIds.has(s.id) ? { ...s, imageUrl: '' } : s)),
+    [surveys, asset.id, deletedSurveyImageIds]
+  );
   const assetPMSchedules = schedules.filter(s => s.assetId === asset.id);
   const assetSpareParts = allSpareParts.filter(p => p.assetId === asset.id);
 
@@ -793,18 +814,22 @@ export const AssetModal: React.FC<AssetModalProps> = ({
     return withImg[0]?.imageUrl;
   }, [assetSurveys]);
 
+  const effectiveAssetImageUrl = assetImageOverride !== undefined ? assetImageOverride : asset.imageUrl;
+  const isAssetImageDeleted = isAssetImageDeletedLocal || (asset as any).imageDeleted === true || asset.hasImage === false;
+
   // Priority: 1. Latest physical survey photo -> 2. Registered asset photo -> null (no fallback fake image)
-  const realImageUrl = latestSurveyPhoto || (!isDefaultPlaceholder(asset.imageUrl) ? asset.imageUrl : null);
+  const realImageUrl = latestSurveyPhoto || (effectiveAssetImageUrl && !isDefaultPlaceholder(effectiveAssetImageUrl) ? effectiveAssetImageUrl : null);
   const isImageFromSurvey = Boolean(latestSurveyPhoto);
 
   const hasExistingImage = useMemo(() => {
     if (realImageUrl) return true;
+    if (isAssetImageDeleted) return false;
     if ((asset as any).hasImage) return true;
-    if (asset.imageUrl && !isDefaultPlaceholder(asset.imageUrl)) return true;
+    if (effectiveAssetImageUrl && !isDefaultPlaceholder(effectiveAssetImageUrl)) return true;
     if (assetSurveys.some(s => s.imageUrl && s.imageUrl.trim() && !isDefaultPlaceholder(s.imageUrl))) return true;
     if (KNOWN_PHOTO_ASSET_IDS.has(asset.id)) return true;
     return false;
-  }, [realImageUrl, asset, assetSurveys]);
+  }, [realImageUrl, isAssetImageDeleted, asset, effectiveAssetImageUrl, assetSurveys]);
 
   const [viewingImageAsset, setViewingImageAsset] = useState<Asset | null>(null);
   const [loadedImage, setLoadedImage] = useState<string | null>(null);
@@ -821,7 +846,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
     setIsUploadingAssetModalImage(true);
     try {
       const uploadedUrl = await uploadImage(file, 'assets');
-      await updateAsset(viewingImageAsset.id, { imageUrl: uploadedUrl });
+      await updateAsset(viewingImageAsset.id, { imageUrl: uploadedUrl, hasImage: true, imageDeleted: false } as any);
       
       await addAuditTrail({
         assetId: viewingImageAsset.id,
@@ -834,8 +859,8 @@ export const AssetModal: React.FC<AssetModalProps> = ({
 
       setLoadedImage(uploadedUrl);
       setImageSource('asset');
-      viewingImageAsset.imageUrl = uploadedUrl;
-      asset.imageUrl = uploadedUrl;
+      setAssetImageOverride(uploadedUrl);
+      setIsAssetImageDeletedLocal(false);
       if (onRefreshData) onRefreshData();
       alert('บันทึกรูปภาพครุภัณฑ์เรียบร้อยแล้ว!');
     } catch (err: any) {
@@ -868,9 +893,22 @@ export const AssetModal: React.FC<AssetModalProps> = ({
       }
 
       // 2. Check local asset image
-      if (targetAsset.imageUrl && !isDefaultPlaceholder(targetAsset.imageUrl)) {
-        setLoadedImage(targetAsset.imageUrl);
+      const targetEffectiveUrl = targetAsset.id === asset.id ? effectiveAssetImageUrl : targetAsset.imageUrl;
+      if (targetEffectiveUrl && !isDefaultPlaceholder(targetEffectiveUrl)) {
+        setLoadedImage(targetEffectiveUrl);
         setImageSource('asset');
+        setIsLoadingImage(false);
+        return;
+      }
+
+      // 2.2 Respect explicit deleted-photo marker before falling back to bundled registry
+      const targetDeleted =
+        (targetAsset.id === asset.id && isAssetImageDeletedLocal) ||
+        (targetAsset as any).imageDeleted === true ||
+        targetAsset.hasImage === false;
+      if (targetDeleted) {
+        setLoadedImage(null);
+        setImageSource(null);
         setIsLoadingImage(false);
         return;
       }
@@ -1069,7 +1107,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                       {hasExistingImage ? 'ดูรูปภาพครุภัณฑ์' : 'ยังไม่มีรูปภาพ (คลิกเพื่อแนบ)'}
                     </button>
 
-                    {asset.imageUrl && !isDefaultPlaceholder(asset.imageUrl) && isAllowedToDeleteImage(asset) && (
+                    {effectiveAssetImageUrl && !isDefaultPlaceholder(effectiveAssetImageUrl) && isAllowedToDeleteImage(asset) && (
                       <button
                         type="button"
                         className="btn btn-danger btn-sm"
